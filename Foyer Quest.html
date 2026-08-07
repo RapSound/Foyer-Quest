@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Foyer Quest — Gestion des tâches ménagères</title>
+
+<!-- ===================================================================
+     FOYER QUEST
+     Application de gestion des tâches ménagères gamifiée.
+     100% HTML/CSS/JS — aucun build, compatible GitHub Pages.
+     Firebase via SDK compat (CDN), Firestore pour toutes les données,
+     Firebase Authentication réservé au compte Admin.
+     =================================================================== -->
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@500;600;700;800&family=Nunito:ital,wght@0,400;0,600;0,700;0,800;1,700&family=Rubik:wght@500;600;700;800&display=swap" rel="stylesheet">
+
+<link rel="stylesheet" href="Foyer-Quest.css">
+
+</head>
+<body>
+
+<div id="loading-overlay">
+  <div class="l-crest">🏰</div>
+  <div class="l-text">CHARGEMENT DU ROYAUME…</div>
+</div>
+
+<div id="toast-stack"></div>
+
+<!-- ===================== LOGIN SCREEN ===================== -->
+<div id="login-screen">
+  <div class="login-crest">🏰</div>
+  <h1 class="login-title font-display">Foyer Quest</h1>
+  <div class="login-sub">Choisis ton profil pour commencer l'aventure</div>
+  <div class="profile-grid" id="profile-grid"></div>
+
+  <div id="admin-login-box" class="auth-login-box">
+    <div class="field">
+      <label>Adresse e-mail</label>
+      <input type="email" id="admin-email" placeholder="admin@foyer.quest" autocomplete="username">
+    </div>
+    <div class="field">
+      <label>Mot de passe</label>
+      <input type="password" id="admin-password" placeholder="••••••••" autocomplete="current-password">
+    </div>
+    <button class="btn btn-gold btn-block" id="admin-login-submit">🔐 Se connecter</button>
+    <div id="admin-login-error" style="color:var(--danger); font-size:12.5px; font-weight:700; margin-top:10px; display:none;"></div>
+    <button class="login-back" id="admin-login-back">← Retour aux profils</button>
+  </div>
+
+  <div id="member-login-box" class="auth-login-box">
+    <div class="login-sub" id="member-login-name" style="margin-bottom:14px;"></div>
+    <div class="field">
+      <label>Mot de passe</label>
+      <input type="password" id="member-password" placeholder="••••••••" autocomplete="current-password">
+    </div>
+    <button class="btn btn-gold btn-block" id="member-login-submit">🔐 Se connecter</button>
+    <div id="member-login-error" style="color:var(--danger); font-size:12.5px; font-weight:700; margin-top:10px; display:none;"></div>
+    <button class="login-back" id="member-login-back">← Retour aux profils</button>
+  </div>
+</div>
+
+<!-- ===================== APP SHELL ===================== -->
+<div id="app-shell" style="display:none;">
+
+  <header id="app-header">
+    <div class="hdr-stat xp" id="hdr-xp"><span class="ico">⭐</span><span class="font-num" id="hdr-xp-val">0</span></div>
+    <div class="hdr-stat gems" id="hdr-gems"><span class="ico">💎</span><span class="font-num" id="hdr-gems-val">0</span></div>
+    <div id="hdr-spacer"></div>
+    <button class="hdr-icon-btn" id="notif-btn">🔔<span class="dot" id="notif-dot"></span></button>
+    <button id="avatar-btn"></button>
+  </header>
+
+  <div id="page-container">
+
+    <!-- PLANNING -->
+    <section class="page" id="page-planning">
+      <h1 class="page-title font-display">📅 Planning</h1>
+      <p class="page-sub" id="planning-min-hint"></p>
+      <div class="view-switch" id="planning-view-switch">
+        <button data-view="day" class="active">Jour</button>
+        <button data-view="week">Semaine</button>
+        <button data-view="month">Mois</button>
+      </div>
+      <div class="date-nav">
+        <button class="dn-btn" id="planning-prev">←</button>
+        <div class="dn-label" id="planning-date-label">—</div>
+        <button class="dn-btn" id="planning-next">→</button>
+      </div>
+      <div id="planning-week-strip"></div>
+      <div id="planning-content"></div>
+    </section>
+
+    <!-- RESERVATIONS -->
+    <section class="page" id="page-reservations">
+      <h1 class="page-title font-display">📋 Mes réservations</h1>
+      <p class="page-sub">Les tâches que tu t'es engagé·e à réaliser</p>
+      <div class="chat-tabs" id="reservations-tabs">
+        <button class="chat-tab active" data-res-tab="pending">⏳ En cours</button>
+        <button class="chat-tab" data-res-tab="validated">✔ Validées</button>
+        <button class="chat-tab" data-res-tab="all">📋 Toutes</button>
+      </div>
+      <div id="reservations-content"></div>
+    </section>
+
+    <!-- CLASSEMENT -->
+    <section class="page" id="page-leaderboard">
+      <h1 class="page-title font-display">🏆 Classement</h1>
+      <p class="page-sub" id="leaderboard-week-label">Semaine en cours</p>
+      <div id="leaderboard-podium"></div>
+      <div class="section-label">Classement complet</div>
+      <div id="leaderboard-list"></div>
+      <div class="section-label">🎁 Récompenses par paliers</div>
+      <div id="leaderboard-tier-hero" style="margin-bottom:14px;"></div>
+      <div id="leaderboard-tiers"></div>
+    </section>
+
+    <!-- BOUTIQUE -->
+    <section class="page" id="page-shop">
+      <h1 class="page-title font-display">🛒 Boutique</h1>
+      <p class="page-sub">Dépense tes gemmes contre des récompenses</p>
+      <div class="shop-grid" id="shop-grid"></div>
+    </section>
+
+    <!-- SAC -->
+    <section class="page" id="page-bag">
+      <h1 class="page-title font-display">🎒 Mon sac</h1>
+      <p class="page-sub">Tes objets et boosts en réserve</p>
+      <div class="bag-grid" id="bag-grid"></div>
+    </section>
+
+    <!-- CHAT -->
+    <section class="page" id="page-chat">
+      <h1 class="page-title font-display">💬 Chat</h1>
+      <div class="chat-tabs">
+        <button class="chat-tab active" data-mode="global" id="chat-tab-global">🌍 Global</button>
+        <button class="chat-tab" data-mode="private" id="chat-tab-private">✉️ Privé</button>
+      </div>
+      <div class="chat-dm-list" id="chat-dm-list" style="display:none;"></div>
+      <div id="chat-messages"></div>
+    </section>
+
+    <!-- CODES CADEAUX -->
+    <section class="page" id="page-codes">
+      <h1 class="page-title font-display">🎁 Codes cadeaux</h1>
+      <p class="page-sub">Entre un code pour débloquer une récompense</p>
+      <div class="card gold-edge" style="display:flex; gap:8px; align-items:center;">
+        <input type="text" id="giftcode-input" placeholder="Ex : NOEL2026" style="flex:1; text-transform:uppercase;" maxlength="30">
+        <button class="btn btn-gold" id="giftcode-redeem-btn">Valider</button>
+      </div>
+      <div class="section-label">🕓 Codes déjà utilisés</div>
+      <div id="giftcode-history"></div>
+    </section>
+
+    <!-- PERSONNALISATION -->
+    <section class="page" id="page-custom">
+      <h1 class="page-title font-display">🎨 Personnalisation</h1>
+      <p class="page-sub">Adapte l'application à ton style</p>
+
+      <div class="section-label">Mode</div>
+      <div class="mode-switch">
+        <div class="mode-card" id="mode-dark"><div class="mc-ico">🌙</div><div class="mc-label">Sombre</div></div>
+        <div class="mode-card" id="mode-light"><div class="mc-ico">☀️</div><div class="mc-label">Clair</div></div>
+      </div>
+
+      <div class="section-label">Avatar</div>
+      <div class="card gold-edge" style="text-align:center;">
+        <div id="avatar-preview" style="width:76px; height:76px; border-radius:50%; margin:0 auto 12px; overflow:hidden; display:flex; align-items:center; justify-content:center; font-size:30px; font-weight:800; background:linear-gradient(135deg,var(--gold-bright),var(--gold)); color:#241b02;"></div>
+        <div style="display:flex; gap:8px; justify-content:center; flex-wrap:wrap; margin-bottom:10px;">
+          <button class="btn btn-ghost btn-sm" id="avatar-upload-btn">🖼️ Importer une image</button>
+          <button class="btn btn-ghost btn-sm" id="avatar-emoji-btn">😊 Choisir un emoji</button>
+          <button class="btn btn-ghost btn-sm" id="avatar-reset-btn">↩️ Réinitialiser</button>
+        </div>
+        <input type="file" id="avatar-file-input" accept="image/*" style="display:none;">
+        <div id="avatar-emoji-picker" style="display:none; flex-wrap:wrap; gap:6px; justify-content:center; margin-top:8px; font-size:22px;"></div>
+      </div>
+
+      <div class="section-label">Couleur principale</div>
+      <div class="swatch-grid" id="theme-swatches"></div>
+
+      <div class="section-label">Aperçu</div>
+      <div class="card gold-edge">
+        <div class="hdr-stat xp" style="display:inline-flex;"><span class="ico">⭐</span><span>1 250</span></div>
+        <button class="btn btn-gold" style="margin-left:10px;">Bouton exemple</button>
+      </div>
+    </section>
+
+    <!-- STATISTIQUES -->
+    <section class="page" id="page-stats">
+      <h1 class="page-title font-display">📊 Statistiques</h1>
+      <p class="page-sub">Suis l'activité du foyer, semaine après semaine</p>
+      <div class="view-switch" id="stats-view-switch">
+        <button data-view="week" class="active">Semaine</button>
+        <button data-view="month">Mois</button>
+      </div>
+      <div class="date-nav">
+        <button class="dn-btn" id="stats-prev">←</button>
+        <div class="dn-label" id="stats-date-label">—</div>
+        <button class="dn-btn" id="stats-next">→</button>
+      </div>
+      <div class="field" style="margin-top:12px;">
+        <label>Membre</label>
+        <select id="stats-user-filter"></select>
+      </div>
+      <div class="stat-grid" id="stats-summary" style="margin-top:14px;"></div>
+      <div class="section-label">⭐ XP par jour</div>
+      <div class="card gold-edge"><canvas id="stats-chart-daily" style="width:100%; height:160px; display:block;"></canvas></div>
+      <div class="section-label">📈 XP cumulé</div>
+      <div class="card gold-edge"><canvas id="stats-chart-cumul" style="width:100%; height:160px; display:block;"></canvas></div>
+      <div class="section-label">📋 Détail par tâche</div>
+      <div id="stats-table"></div>
+    </section>
+
+    <!-- ADMIN -->
+    <section class="page" id="page-admin">
+      <h1 class="page-title font-display">⚙️ Administration</h1>
+      <p class="page-sub">Panneau de gestion complet du foyer</p>
+      <div class="tabbar" id="admin-tabbar"></div>
+      <div id="admin-content"></div>
+    </section>
+
+  </div>
+
+  <nav id="app-nav">
+    <button class="nav-btn active" data-page="planning"><span class="nav-ico">🏠</span>Planning</button>
+    <button class="nav-btn" data-page="reservations"><span class="nav-ico">📋</span>Réservé</button>
+    <button class="nav-btn" data-page="leaderboard"><span class="nav-ico">🏆</span>Classement</button>
+    <button class="nav-btn" data-page="shop"><span class="nav-ico">🛒</span>Boutique</button>
+    <button class="nav-btn" data-page="bag"><span class="nav-ico">🎒</span>Sac</button>
+    <button class="nav-btn" data-page="chat"><span class="nav-ico">💬</span>Chat<span class="nav-badge" id="chat-nav-badge"></span></button>
+    <button class="nav-btn" data-page="codes"><span class="nav-ico">🎁</span>Codes</button>
+    <button class="nav-btn" data-page="custom"><span class="nav-ico">🎨</span>Style</button>
+  </nav>
+
+</div>
+
+<div id="modal-root"></div>
+
+<!-- Firebase SDK (compat — pas de build, exécution directe dans le navigateur) -->
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+
+<script src="scriptFoyer.js"></script>
+</body>
+</html>

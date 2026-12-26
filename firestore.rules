@@ -1,0 +1,57 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function me() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
+    function member(f) { return request.auth != null && me().familyId == f; }
+    function invite(c) { return get(/databases/$(database)/documents/invites/$(c)).data; }
+
+    match /users/{uid} {
+      allow read: if request.auth != null && request.auth.uid == uid;
+      // Fondateur (parent de son propre foyer) ou détenteur d'un code valide.
+      allow create: if request.auth != null && request.auth.uid == uid &&
+        request.resource.data.keys().hasOnly(['role', 'familyId', 'firstName', 'email', 'familyName', 'code']) && (
+        (request.resource.data.familyId == uid && request.resource.data.role == 'parent') ||
+        (invite(request.resource.data.code).familyId == request.resource.data.familyId &&
+         invite(request.resource.data.code).role == request.resource.data.role));
+      allow update, delete: if false;
+    }
+    match /invites/{code} {
+      allow get: if request.auth != null;
+      allow create: if member(request.resource.data.familyId) && me().role == 'parent' &&
+        request.resource.data.role in ['child', 'parent', 'educator'];
+      allow delete: if member(resource.data.familyId) && me().role == 'parent';
+    }
+    match /families/{familyId} {
+      function valid() {
+        return request.resource.data.keys().hasOnly(['data', 'updatedAt']) && request.resource.data.data is string;
+      }
+      allow get: if member(familyId);
+      allow create: if member(familyId) && me().role == 'parent' && valid();
+      allow update: if member(familyId) && me().role in ['parent', 'educator'] && valid();
+
+      // Les enfants déposent des demandes ; seuls les parents les lisent et les traitent.
+      match /requests/{requestId} {
+        allow create: if member(familyId) && me().role == 'child' &&
+          request.resource.data.uid == request.auth.uid &&
+          request.resource.data.keys().hasOnly(['uid', 'type', 'a', 'b', 'name']) &&
+          request.resource.data.type in ['join', 'reserve', 'complete', 'buy', 'avatar', 'release'] &&
+          request.resource.data.get('a', '') is string && request.resource.data.get('a', '').size() < 100 &&
+          request.resource.data.get('b', '') is string && request.resource.data.get('b', '').size() <= 40000 &&
+          request.resource.data.get('name', me().firstName) == me().firstName;
+        allow read, delete: if member(familyId) && me().role == 'parent';
+      }
+
+      // Réservations immédiates. Sans mise à jour possible : le premier arrivé garde la place.
+      match /bookings/{bookingId} {
+        allow read: if member(familyId);
+        allow create: if member(familyId) && request.resource.data.uid == request.auth.uid &&
+          request.resource.data.keys().hasOnly(['uid', 'missionId', 'occurrence', 'slot', 'at']);
+        allow delete: if member(familyId) && (resource.data.uid == request.auth.uid || me().role == 'parent');
+      }
+
+      match /private/{document} {
+        allow read, write: if member(familyId) && me().role == 'parent';
+      }
+    }
+  }
+}

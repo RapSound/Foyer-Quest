@@ -1,0 +1,275 @@
+name: Déployer
+
+# Ordre : 1) construire et vérifier  2) page d'attente  3) publier le vrai site.
+# Si l'étape 1 échoue, l'ancien site reste en ligne, intact.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      page_attente:
+        description: "Afficher la page d'attente pendant la publication"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# Un seul déploiement à la fois, jamais coupé au milieu d'une publication.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  construire:
+    name: Construire et vérifier
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    outputs:
+      site: ${{ steps.noms.outputs.site }}
+      attente: ${{ steps.noms.outputs.attente }}
+      version: ${{ steps.noms.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          package-manager-cache: false
+
+      - id: pages
+        name: Lire la configuration GitHub Pages
+        uses: actions/configure-pages@v6
+
+      - id: noms
+        name: Préparer les noms de cette version
+        run: |
+          v="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          {
+            echo "version=$v"
+            echo "site=site-$v"
+            echo "attente=attente-$v"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Installer les dépendances (avec reprises)
+        run: |
+          verrou=non
+          [ -f package-lock.json ] && verrou=oui
+          avant() { date -u -d "$1 ago" +%Y-%m-%dT%H:%M:%SZ; }
+
+          essai() {
+            echo "::group::Installation : $*"
+            rm -rf node_modules
+            [ "$verrou" = non ] && rm -f package-lock.json
+            npm "$@" --include=dev --no-audit --no-fund --fetch-retries=5
+            code=$?
+            echo "::endgroup::"
+            return $code
+          }
+
+          set +e
+          if [ "$verrou" = oui ]; then
+            essai ci && exit 0
+            echo "::warning::npm ci a échoué (package-lock.json désynchronisé ?). Installation classique."
+            verrou=non
+          fi
+
+          # Les paquets publiés depuis moins de 24 h peuvent encore répondre 404 :
+          # on les ignore d'abord.
+          essai install --before="$(avant '1 day')" && exit 0
+          sleep 20
+          npm cache clean --force
+          essai install --before="$(avant '7 days')" && exit 0
+          sleep 40
+          npm cache clean --force
+          essai install --prefer-online && exit 0
+          sleep 120
+          npm cache clean --force
+          essai install --prefer-online && exit 0
+
+          echo "::error::Installation impossible après tous les essais. Vérifiez package.json et https://status.npmjs.org"
+          exit 1
+
+      - name: Vérifier le code TypeScript
+        run: |
+          npx --no-install next typegen
+          npm run typecheck --if-present
+
+      - name: Construire le site
+        env:
+          NEXT_PUBLIC_BASE_PATH: ${{ steps.pages.outputs.base_path }}
+          NEXT_TELEMETRY_DISABLED: "1"
+        run: |
+          npm run build || {
+            echo "::warning::Premier build en échec, nouvel essai sans cache."
+            rm -rf .next out
+            npm run build
+          }
+
+      - name: Contrôler et préparer le site
+        env:
+          VERSION: ${{ steps.noms.outputs.version }}
+        run: |
+          if [ ! -s out/index.html ]; then
+            echo "::error::out/index.html est absent : next.config doit contenir output: 'export'."
+            exit 1
+          fi
+          cp out/index.html out/404.html
+          printf '{"etat":"en_ligne","version":"%s"}\n' "$VERSION" > out/version.json
+
+      - name: Créer la page d'attente
+        env:
+          BASE: ${{ steps.pages.outputs.base_path }}
+          VERSION: ${{ steps.noms.outputs.version }}
+        run: |
+          mkdir -p attente
+          cat > attente/index.html <<'HTML'
+          <!doctype html>
+          <html lang="fr">
+          <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <meta name="robots" content="noindex">
+          <title>Site en cours d'amélioration</title>
+          <style>
+            body{margin:0;min-height:100vh;display:grid;place-items:center;background:#1d2a6b;color:#fff;font-family:system-ui,sans-serif;text-align:center}
+            main{padding:2rem;max-width:26rem}
+            .roue{width:64px;height:64px;margin:0 auto 2rem;border:7px solid #ffffff33;border-top-color:#ffd166;border-radius:50%;animation:t 1s linear infinite}
+            h1{font-size:1.7rem;margin:0 0 .8rem}
+            p{line-height:1.5;opacity:.85}
+            button{margin-top:1rem;border:0;border-radius:99px;padding:.8rem 1.6rem;font-weight:700;background:#ffd166;color:#1d2a6b;cursor:pointer}
+            @keyframes t{to{transform:rotate(360deg)}}
+            @media (prefers-reduced-motion:reduce){.roue{animation-duration:4s}}
+          </style>
+          </head>
+          <body>
+          <main>
+            <div class="roue" aria-hidden="true"></div>
+            <h1>Site en cours d'amélioration</h1>
+            <p role="status">Chargement… La page se rafraîchira toute seule.</p>
+            <button onclick="location.reload()">Actualiser</button>
+          </main>
+          <script>
+            setInterval(function () {
+              fetch('__BASE__/version.json?t=' + Date.now(), { cache: 'no-store' })
+                .then(function (r) { return r.json(); })
+                .then(function (v) { if (v.etat === 'en_ligne') location.reload(); })
+                .catch(function () {});
+            }, 5000);
+          </script>
+          </body>
+          </html>
+          HTML
+          sed -i "s|__BASE__|${BASE}|g" attente/index.html
+          cp attente/index.html attente/404.html
+          printf '{"etat":"attente","version":"%s"}\n' "$VERSION" > attente/version.json
+
+      - name: Emballer le site
+        uses: actions/upload-pages-artifact@v5
+        with:
+          name: ${{ steps.noms.outputs.site }}
+          path: out
+          retention-days: 7
+
+      - name: Emballer la page d'attente
+        uses: actions/upload-pages-artifact@v5
+        with:
+          name: ${{ steps.noms.outputs.attente }}
+          path: attente
+          retention-days: 7
+
+  attente:
+    name: Afficher la page d'attente
+    needs: construire
+    if: github.event_name == 'push' || inputs.page_attente
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: github-pages
+    steps:
+      - name: Publier la page d'attente
+        # Cosmétique : son échec ne doit jamais bloquer la mise en ligne.
+        continue-on-error: true
+        uses: actions/deploy-pages@v5
+        with:
+          artifact_name: ${{ needs.construire.outputs.attente }}
+
+  publier:
+    name: Publier le site
+    needs: [construire, attente]
+    # S'exécute même si la page d'attente a été sautée ou a échoué.
+    if: ${{ !cancelled() && needs.construire.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment:
+      name: github-pages
+      url: ${{ steps.bilan.outputs.url }}
+    steps:
+      - id: essai1
+        name: Publication (essai 1)
+        continue-on-error: true
+        uses: actions/deploy-pages@v5
+        with:
+          artifact_name: ${{ needs.construire.outputs.site }}
+
+      - if: steps.essai1.outcome == 'failure'
+        run: sleep 30
+
+      - id: essai2
+        name: Publication (essai 2)
+        if: steps.essai1.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/deploy-pages@v5
+        with:
+          artifact_name: ${{ needs.construire.outputs.site }}
+
+      - if: steps.essai2.outcome == 'failure'
+        run: sleep 90
+
+      - id: essai3
+        name: Publication (essai 3)
+        if: steps.essai2.outcome == 'failure'
+        uses: actions/deploy-pages@v5
+        with:
+          artifact_name: ${{ needs.construire.outputs.site }}
+
+      - id: controle
+        name: Vérifier que la nouvelle version est en ligne
+        env:
+          URL: ${{ steps.essai1.outputs.page_url || steps.essai2.outputs.page_url || steps.essai3.outputs.page_url }}
+          VERSION: ${{ needs.construire.outputs.version }}
+        run: |
+          for i in $(seq 1 18); do
+            if curl -fsSL --max-time 10 "${URL%/}/version.json?t=$(date +%s%N)" | grep -q "\"version\":\"$VERSION\"" \
+              && curl -fsSL --max-time 10 "${URL%/}/version.json?t=$(date +%s%N)" | grep -q '"etat":"en_ligne"'; then
+              echo "ok=oui" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "ok=non" >> "$GITHUB_OUTPUT"
+
+      - name: Republier si l'ancienne page est restée
+        if: steps.controle.outputs.ok == 'non'
+        uses: actions/deploy-pages@v5
+        with:
+          artifact_name: ${{ needs.construire.outputs.site }}
+
+      - id: bilan
+        name: Bilan
+        env:
+          URL: ${{ steps.essai1.outputs.page_url || steps.essai2.outputs.page_url || steps.essai3.outputs.page_url }}
+        run: |
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+          echo "### ✅ Site publié : $URL" >> "$GITHUB_STEP_SUMMARY"
+          echo "Le navigateur peut garder l'ancienne page en cache jusqu'à 10 minutes." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Aide en cas d'échec
+        if: failure()
+        run: |
+          echo "### ❌ Publication impossible" >> "$GITHUB_STEP_SUMMARY"
+          echo "Vérifiez Settings > Pages > Source : GitHub Actions, puis https://www.githubstatus.com" >> "$GITHUB_STEP_SUMMARY"
+          echo "Ensuite : **Re-run failed jobs** (le site déjà construit est conservé 7 jours)." >> "$GITHUB_STEP_SUMMARY"

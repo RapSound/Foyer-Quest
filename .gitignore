@@ -1,0 +1,11 @@
+node_modules
+.next
+.data
+.shots
+tsconfig.tsbuildinfo
+*.log
+
+.env*
+.firebase
+*-debug.log
+next-env.d.ts
